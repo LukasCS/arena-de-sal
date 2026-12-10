@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Arena de Sal: a falling-sand salt flat in Rust and WebAssembly</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 8 8%27%3E%3Crect width=%278%27 height=%278%27 fill=%27%2314111c%27/%3E%3Cpath d=%27M0 8L4 3l4 5z%27 fill=%27%23ececf2%27/%3E%3C/svg%3E">
+<meta name="description" content="Paint sand, water, salt, lava and fire, and watch a salt flat form. Written in Rust, compiled to WebAssembly.">
+<style>
+  :root { --bg: #14111c; --panel: #1f1b2b; --line: #352f47; --text: #ece8f4; --dim: #9d95b3; --accent: #f0c27a; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.45 system-ui, "Segoe UI", sans-serif; }
+  main { max-width: 1000px; margin: 0 auto; padding: 18px 14px 40px; }
+  h1 { margin: 0; font-size: 26px; letter-spacing: .3px; }
+  h1 span { color: var(--accent); }
+  p.lead { margin: 4px 0 14px; color: var(--dim); }
+  canvas { display: block; width: 100%; aspect-ratio: 240 / 150; image-rendering: pixelated; background: #14111c;
+           border: 1px solid var(--line); border-radius: 8px; cursor: crosshair; touch-action: none; }
+  .bar { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0; align-items: center; }
+  button { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 6px;
+           padding: 7px 11px; font: inherit; cursor: pointer; display: inline-flex; align-items: center; gap: 7px; }
+  button:hover { border-color: var(--dim); }
+  button[aria-pressed="true"] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
+  button i { width: 13px; height: 13px; border-radius: 3px; display: inline-block; border: 1px solid #0006; }
+  button kbd { color: var(--dim); font: 11px ui-monospace, monospace; }
+  label { color: var(--dim); display: inline-flex; align-items: center; gap: 7px; margin-left: 6px; }
+  .stats { font: 12px ui-monospace, Consolas, monospace; color: var(--dim); min-height: 18px; }
+  .how { margin-top: 18px; padding: 14px 16px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
+  .how h2 { margin: 0 0 6px; font-size: 16px; }
+  .how ul { margin: 0; padding-left: 18px; color: var(--dim); }
+  .how b { color: var(--text); font-weight: 600; }
+  a { color: var(--accent); }
+  #error { color: #ff9a8a; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Arena de <span>Sal</span></h1>
+  <p class="lead">A salt flat you can paint. Every grain is simulated in Rust, compiled to WebAssembly.</p>
+
+  <canvas id="view" width="240" height="150" aria-label="The simulated world. Hold the pointer down to paint."></canvas>
+
+  <div class="bar" id="materials" role="toolbar" aria-label="Materials"></div>
+  <div class="bar">
+    <button id="pause" aria-pressed="false">Pause</button>
+    <button id="sun" aria-pressed="true">Sun</button>
+    <button data-scene="0">Scene: salt lake</button>
+    <button data-scene="1">Scene: volcano</button>
+    <button data-scene="9">Empty</button>
+    <label>Brush <input id="brush" type="range" min="1" max="12" value="4"></label>
+    <label>Speed <input id="speed" type="range" min="1" max="4" value="1"></label>
+  </div>
+  <div class="stats" id="stats"></div>
+  <div id="error"></div>
+
+  <div class="how">
+    <h2>What happens in here</h2>
+    <ul>
+      <li><b>Salt</b> dissolves in <b>water</b> and makes <b>brine</b>, which is heavier and sinks below fresh water.</li>
+      <li>The <b>sun</b>, <b>fire</b> or <b>lava</b> boil brine away: steam rises, a salt crust stays. That is how a salt flat forms.</li>
+      <li><b>Steam</b> falls back as fresh water. <b>Plants</b> drink fresh water and grow, and die in brine.</li>
+      <li><b>Oil</b> floats on water and burns. <b>Water</b> on <b>lava</b> makes stone.</li>
+    </ul>
+  </div>
+  <p class="lead" style="margin-top:14px">Source: <a href="https://github.com/LukasCS/arena-de-sal">github.com/LukasCS/arena-de-sal</a></p>
+</main>
+
+<script type="module">
+const MATERIALS = [
+  { id: 1, name: "Sand", color: "#d6b26e" },
+  { id: 2, name: "Water", color: "#3478d6" },
+  { id: 3, name: "Salt", color: "#ececf2" },
+  { id: 4, name: "Stone", color: "#605c68" },
+  { id: 5, name: "Fire", color: "#ff7a14" },
+  { id: 6, name: "Plant", color: "#409e48" },
+  { id: 7, name: "Oil", color: "#4a3428" },
+  { id: 9, name: "Lava", color: "#e85418" },
+  { id: 0, name: "Eraser", color: "#14111c" },
+];
+const COUNTED = [[1, "sand"], [2, "water"], [10, "brine"], [3, "salt"], [8, "steam"], [6, "plant"]];
+
+const canvas = document.getElementById("view");
+const ctx = canvas.getContext("2d");
+const stats = document.getElementById("stats");
+
+let sim;
+try {
+  const { instance } = await WebAssembly.instantiateStreaming(fetch("arena.wasm"));
+  sim = instance.exports;
+} catch (e) {
+  document.getElementById("error").textContent = "The simulation could not be loaded: " + e.message;
+  throw e;
+}
+
+const W = sim.width(), H = sim.height();
+sim.init((Math.random() * 0xffffffff) >>> 0);
+sim.scene(0);
+// The picture is read straight out of the WebAssembly memory. Nothing is copied on the way.
+const image = new ImageData(new Uint8ClampedArray(sim.memory.buffer, sim.pixels_ptr(), W * H * 4), W, H);
+
+let material = 1, paused = false, pointer = null, last = null;
+
+const bar = document.getElementById("materials");
+MATERIALS.forEach((m, n) => {
+  const b = document.createElement("button");
+  b.innerHTML = `<i style="background:${m.color}"></i>${m.name} <kbd>${n + 1}</kbd>`;
+  b.setAttribute("aria-pressed", m.id === material);
+  b.onclick = () => choose(m.id);
+  b.dataset.id = m.id;
+  bar.append(b);
+});
+function choose(id) {
+  material = id;
+  bar.querySelectorAll("button").forEach(b => b.setAttribute("aria-pressed", Number(b.dataset.id) === id));
+}
+
+function cell(e) {
+  const r = canvas.getBoundingClientRect();
+  return { x: Math.floor((e.clientX - r.left) / r.width * W), y: Math.floor((e.clientY - r.top) / r.height * H) };
+}
+function stroke() {
+  if (!pointer) return;
+  const r = Number(document.getElementById("brush").value);
+  const from = last || pointer;
+  const steps = Math.max(Math.abs(pointer.x - from.x), Math.abs(pointer.y - from.y), 1);
+  for (let i = 0; i <= steps; i++) {
+    sim.paint(Math.round(from.x + (pointer.x - from.x) * i / steps), Math.round(from.y + (pointer.y - from.y) * i / steps), r, material);
+  }
+  last = pointer;
+}
+canvas.addEventListener("pointerdown", e => { canvas.setPointerCapture(e.pointerId); pointer = cell(e); last = null; });
+canvas.addEventListener("pointermove", e => { if (pointer) pointer = cell(e); });
+for (const name of ["pointerup", "pointercancel"]) canvas.addEventListener(name, () => { pointer = null; last = null; });
+
+document.getElementById("pause").onclick = e => {
+  paused = !paused;
+  e.currentTarget.setAttribute("aria-pressed", paused);
+};
+document.getElementById("sun").onclick = e => {
+  const on = e.currentTarget.getAttribute("aria-pressed") !== "true";
+  e.currentTarget.setAttribute("aria-pressed", on);
+  sim.set_sun(on ? 1 : 0);
+};
+document.querySelectorAll("[data-scene]").forEach(b => b.onclick = () => sim.scene(Number(b.dataset.scene)));
+addEventListener("keydown", e => {
+  const n = Number(e.key);
+  if (n >= 1 && n <= MATERIALS.length) choose(MATERIALS[n - 1].id);
+  if (e.key === " ") { e.preventDefault(); document.getElementById("pause").click(); }
+});
+
+let frames = 0, since = performance.now(), fps = 0;
+function frame(now) {
+  stroke();
+  sim.step(paused ? 0 : Number(document.getElementById("speed").value));
+  ctx.putImageData(image, 0, 0);
+  frames++;
+  if (now - since >= 500) {
+    fps = Math.round(frames * 1000 / (now - since));
+    frames = 0; since = now;
+    stats.textContent = `${fps} frames/s   ${W}x${H} cells   ` + COUNTED.map(([id, n]) => `${n} ${sim.count(id)}`).join("   ");
+  }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+// For tests: lets a script read the world without touching the page.
+window.arena = { sim, W, H };
+</script>
+</body>
+</html>

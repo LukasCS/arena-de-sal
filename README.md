@@ -24,7 +24,7 @@ Pick a material, hold the pointer down and paint. Keys 1 to 9 pick a material, t
 
 | Part | File | What is in it |
 |---|---|---|
-| Simulation | `src/lib.rs` | The whole world and its rules, about 450 lines of Rust with no dependency |
+| Simulation | `src/lib.rs` | The whole world and its rules, about 500 lines of Rust with no dependency |
 | Page | `web/index.html` | The canvas, the tool bar and about 100 lines of JavaScript |
 | Tests | `src/lib.rs`, at the end | 7 tests of the rules, run with `cargo test` |
 | Browser check | `tools/see_it_run.py` | Opens the page in headless Chrome, paints with the pointer, saves pictures |
